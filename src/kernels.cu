@@ -86,7 +86,10 @@ void callresidualConnectionsKernel(__nv_bfloat16* output, __nv_bfloat16* input, 
 }
 
 
+
 /*
+A[m*k]xB[k*n] = C[m*n]
+==========
 GemmEx basically do C = αAB + βC
 LD = leading dimention(stride) the ammount of spaces to move to get the next value of this attribute(general def)
                                 the number of vals to move to go to the next column here it is row(special def)
@@ -102,19 +105,22 @@ and since it also assumes C is stored in column major we get row major as ouput
 =========
 If you are reading this not the one how wrote these comments dont worry even I didn't understood it the main takeaway is this pass CUBLAS_OP_N to both A and B
 */
-void callmatMul(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int k, int n, cublasOperation_t TA, cublasOperation_t TB){
+void callmatMul(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int k, int n, bool ta, bool tb){
     cublasHandle_t handle;
     cublasCreate_v2(&handle);
-
+    cublasOperation_t TA = ta ? CUBLAS_OP_T : CUBLAS_OP_N;
+    cublasOperation_t TB = tb ? CUBLAS_OP_T : CUBLAS_OP_N;
     float alpha = 1;
     float beta = 0;
+    int strideA, strideB, strideC;
+    int batchCnt;
 
     cublasGemmEx(
         handle, // Pointer to the context same thing as OpenGL context
-        TA,    // Dont rotate A
         TB,    // Dont rotate B
-        m,  
+        TA,    // Dont rotate A
         n,  
+        m,  
         k,  
         &alpha, 
         B, 
@@ -133,21 +139,69 @@ void callmatMul(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int
     );
 }
 
+void callmatMul_batched(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int k, int n, bool ta, bool tb, int strideA, int strideB, int strideC, int batchCnt){
+    cublasHandle_t handle;
+    cublasCreate_v2(&handle);
+    cublasOperation_t TA = ta ? CUBLAS_OP_T : CUBLAS_OP_N;
+    cublasOperation_t TB = tb ? CUBLAS_OP_T : CUBLAS_OP_N;
+    float alpha = 1;
+    float beta = 0;
+
+    cublasGemmStridedBatchedEx(
+        handle, // Pointer to the context same thing as OpenGL context
+        TA,    // Dont rotate A
+        TB,    // Dont rotate B
+        n,  
+        m,  
+        k,  
+        &alpha, 
+        B, 
+        CUDA_R_16BF,    // datatype of B
+        n,              // LD of B
+        strideB,
+        A,  
+        CUDA_R_16BF,    // datatype of A
+        k,              // LD of A
+        strideA,
+        &beta,  
+        C,  
+        CUDA_R_16BF,    // datatype of C
+        n,              // LD of C
+        strideC,
+        batchCnt,
+
+        CUBLAS_COMPUTE_32F, // datatype used for intermediate computation(float32)
+        CUBLAS_GEMM_DEFAULT_TENSOR_OP   // ]cores used for multiplication(it doesnt expose algo)
+                                        // Here if tensor cores are there and support datatype use them 
+    );
+}
+
+// sceAttentionScoreKernel
+
+void callScaleAttentionScoreKernel(__nv_bfloat16* attentionScore, float d){
+
+}
+
 void callRoPE(__nv_bfloat16* mat){
     return;
 }
 
 
-__global__ void softMaxKernel(__nv_bfloat16* score, int input_token_size, int sz){
+__global__ void scaling_CasualMasking_SoftMaxKernel(__nv_bfloat16* score, int input_token_size, int sz, float d){
     extern __shared__ float vals[];
     __shared__ float mx;
     int idx = threadIdx.x + blockIdx.x * input_token_size;
-
     /*
     This tree reduction calculate max value
     */
-    if(threadIdx.x < input_token_size) vals[threadIdx.x] = (float)(score[idx]);
-    else vals[threadIdx.x] = -FLT_MAX;
+    if(threadIdx.x < input_token_size && threadIdx.x <= blockIdx.x){
+        float x = (float)score[idx];
+        x *= d;
+
+        vals[threadIdx.x] = x;
+        
+    }
+    else vals[threadIdx.x] = -INFINITY;
     #pragma unroll
     for(int stride = sz>>1; stride >= 64; stride >>= 1){
         if(threadIdx.x < stride){
@@ -175,7 +229,7 @@ __global__ void softMaxKernel(__nv_bfloat16* score, int input_token_size, int sz
     This tree reduction calculate the sum of stable exp in vals[0];
     */
     float exp = 0.0f;
-    if(threadIdx.x < input_token_size) exp = expf((float)(score[idx]) - mx);
+    if(threadIdx.x < input_token_size) exp = expf((float)(vals[threadIdx.x]) - mx);
     vals[threadIdx.x] = exp;
     #pragma unroll
     for(int stride = sz>>1; stride >= 64; stride >>= 1){
@@ -203,12 +257,15 @@ __global__ void softMaxKernel(__nv_bfloat16* score, int input_token_size, int sz
     if(threadIdx.x < input_token_size) score[idx] = (__nv_bfloat16)(exp / vals[0]);
 
 }
-
-//WARNING dont let input_token_size be greater than maxThreadCount
-void callSoftMaxKernel(__nv_bfloat16* score, int input_token_size, int maxThreadCount, int sz){
+/*
+This single function do scaling by 1/sqrt(head_dim) + casual masking + softmax
+WARNING dont let input_token_size be greater than maxThreadCount
+*/
+void callScaling_CasualMasking_SoftMaxKernel(__nv_bfloat16* score, int input_token_size, int maxThreadCount, int sz, float d){
     if(sz > maxThreadCount){
         std::cerr<<"Input token size exceed maxThreadCoutn in softmax\n";
         return;
     }
-    softMaxKernel<<<input_token_size, sz, sz * sizeof(float)>>>(score, input_token_size, sz);
+    scaling_CasualMasking_SoftMaxKernel<<<input_token_size, sz, sz * sizeof(float)>>>(score, input_token_size, sz, 1.0f/d);
 }
+

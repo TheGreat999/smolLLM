@@ -35,7 +35,8 @@ using std::cout, std::cerr, std::cin, std::to_string;
 constexpr int B2MB = 1024 * 1024;
 
 // These are need to configure for each model
-//TODO: add coommments for each explaining their meaning
+// TODO: add coommments for each explaining their meaning
+// TODO: encapsulate it inside a struct and load them at runtime from modelconfig file
 constexpr int N_LAYERS = 16;
 constexpr int EMBEDDING_DIMENSIONS = 2048;
 constexpr int VOCABULURY = 128256;
@@ -65,6 +66,10 @@ struct Weights{
 };
 
 static Weights weights;
+
+// Will add it later
+// __nv_bfloat16* k_proj;
+// __nv_bfloat16* v_proj;
 
 int smCount, MaxThreadCount;
 int checkGPUStatus(){
@@ -244,55 +249,68 @@ int loadTokensandEmbedding(std::vector<int> & input_tokens, __nv_bfloat16** embe
     return 0;
 }
 
-int attentionPass(int layer, nv_bfloat16* normalizedTokens, int input_token_size, int embedding_size, nv_bfloat16* outputScore){
+int attentionPass(int layer, nv_bfloat16* normalizedTokens, int input_token_size, nv_bfloat16* outputScore){
 
     nv_bfloat16* k_proj;
     cudaMalloc(&k_proj, input_token_size * KV_DIM * sizeof(__nv_bfloat16));
-    callmatMul(normalizedTokens, weights.k_proj[layer], k_proj, input_token_size, EMBEDDING_DIMENSIONS, KV_DIM, CUBLAS_OP_N, CUBLAS_OP_N);
-
+    callmatMul(normalizedTokens, weights.k_proj[layer], k_proj, input_token_size, EMBEDDING_DIMENSIONS, KV_DIM, 0, 0);
     nv_bfloat16* q_proj;
-    cudaMalloc(&q_proj, embedding_size);
-    callmatMul(normalizedTokens, weights.q_proj[layer], q_proj, input_token_size, EMBEDDING_DIMENSIONS, EMBEDDING_DIMENSIONS, CUBLAS_OP_N, CUBLAS_OP_N);
+    cudaMalloc(&q_proj, input_token_size * EMBEDDING_DIMENSIONS * sizeof(__nv_bfloat16));
+    callmatMul(normalizedTokens, weights.q_proj[layer], q_proj, input_token_size, EMBEDDING_DIMENSIONS, EMBEDDING_DIMENSIONS, 0, 0);
 
     nv_bfloat16* v_proj;
     cudaMalloc(&v_proj, input_token_size * KV_DIM * sizeof(__nv_bfloat16));
-    callmatMul(normalizedTokens, weights.v_proj[layer], v_proj, input_token_size, EMBEDDING_DIMENSIONS, KV_DIM, CUBLAS_OP_N, CUBLAS_OP_N);
+    callmatMul(normalizedTokens, weights.v_proj[layer], v_proj, input_token_size, EMBEDDING_DIMENSIONS, KV_DIM, 0, 0);
 
     nv_bfloat16* attentionScore;
-    cudaMalloc(&attentionScore, input_token_size * input_token_size * sizeof(__nv_bfloat16));
-    
-    // nv_bfloat16* outputScore;
-    cudaMalloc(&outputScore, input_token_size * input_token_size * sizeof(__nv_bfloat16));
+    cudaMalloc(&attentionScore, Q_HEADS *input_token_size * input_token_size * sizeof(__nv_bfloat16));
 
-    //Reshape Q into heads;
+    nv_bfloat16* attentionOutput;
+    cudaMalloc(&attentionOutput, input_token_size * EMBEDDING_DIMENSIONS * sizeof(__nv_bfloat16));
+
+    cudaMalloc(&outputScore, input_token_size * EMBEDDING_DIMENSIONS * sizeof(__nv_bfloat16));
 
     callRoPE(k_proj);
     callRoPE(q_proj);
 
-    for(int QHeadIdx = 0; QHeadIdx < Q_HEADS; QHeadIdx++){
-
-        int kHeadIdx = QHeadIdx / GQA_Q_TO_K_RATIO;
-        __nv_bfloat16* q_head = q_proj + QHeadIdx * HEAD_DIM;
-        __nv_bfloat16* k_head = k_proj + kHeadIdx * HEAD_DIM;
-        __nv_bfloat16* v_head = v_proj + kHeadIdx * HEAD_DIM;
-        __nv_bfloat16* attentionScore_head = attentionScore + input_token_size * input_token_size * QHeadIdx;
-        callmatMul(attentionScore_head, q_head, k_head, input_token_size, HEAD_DIM, input_token_size, CUBLAS_OP_N, CUBLAS_OP_T);
+    int strideA = input_token_size * HEAD_DIM;
+    int strideB = 0;
+    int strideC = input_token_size * input_token_size;
+    for(int KHeadIdx = 0; KHeadIdx < KV_HEADS; KHeadIdx ++){
         
+        int QHeadIdx = KHeadIdx * GQA_Q_TO_K_RATIO;
+        __nv_bfloat16* k_head = k_proj + KHeadIdx * input_token_size * HEAD_DIM;
+        __nv_bfloat16* q_head = q_proj + QHeadIdx * strideA;
+        __nv_bfloat16* attentionScore_head = attentionScore + QHeadIdx * strideC;
+        callmatMul_batched(q_head, k_head, attentionScore_head, input_token_size, HEAD_DIM, input_token_size, 0, 1, strideA, strideB, strideC, GQA_Q_TO_K_RATIO);
 
     }
-    for(int QHeadIdx = 0; QHeadIdx < Q_HEADS; QHeadIdx++){
+
+    float d = sqrt(HEAD_DIM);
+    int sz = 1 << (32 - __builtin_clz(input_token_size - 1)); // sz = smallest power of 2 greater than equal to input_token_size
+    callScaling_CasualMasking_SoftMaxKernel(attentionScore, input_token_size, MaxThreadCount, sz, d);
+
+    // output = A* V similar to A = Q * KT
+    strideA = input_token_size * input_token_size;
+    strideB = 0;
+    strideC = input_token_size * HEAD_DIM;
+    for(int VHeadIdx = 0; VHeadIdx < KV_HEADS; VHeadIdx ++){
         
+        int QHeadIdx = VHeadIdx * GQA_Q_TO_K_RATIO;
+        __nv_bfloat16* v_head = v_proj + VHeadIdx * input_token_size * HEAD_DIM;
+        __nv_bfloat16* attenattentionScore_headtion_ = attentionScore + QHeadIdx * strideA;
+        __nv_bfloat16* output_head = attentionOutput + QHeadIdx * strideC;
+        callmatMul_batched(attenattentionScore_headtion_, v_head, output_head, input_token_size, input_token_size, HEAD_DIM, 0, 0, strideA, strideB, strideC, GQA_Q_TO_K_RATIO);
+
     }
-        // callmatMul(attentionScore_head, q_head, k_head, input_token_size, HEAD_DIM, input_token_size, 0, 1);
 
+    callmatMul(attentionOutput, weights.o_proj[layer], outputScore, input_token_size, EMBEDDING_DIMENSIONS, EMBEDDING_DIMENSIONS, 0, 0);
 
-
-
-        
-      
-    
-
-
+    cudaFree(q_proj);
+    cudaFree(attentionScore);
+    cudaFree(attentionOutput);
+    cudaFree(k_proj);
+    cudaFree(v_proj);
 
     return 0;
 }
@@ -314,7 +332,9 @@ int main(){
 
     /*
     Puting the transformer for loop in code here
-    */
+//     */
+//    cudaMalloc(&k_proj, MAX_TOKENS * KV_DIM * sizeof(__nv_bfloat16));
+//    cudaMalloc(&v_proj, MAX_TOKENS * KV_DIM * sizeof(__nv_bfloat16));
     __nv_bfloat16* prevOutput = embeddedTokens;
     for(int layer = 0; layer < N_LAYERS; layer++){
 
@@ -322,7 +342,7 @@ int main(){
         if(RMS_layer(prevOutput, &rms1, *weights.input_layer_norm, input_token_size)) return 1;
 
         __nv_bfloat16* outputScore;
-        attentionPass(layer, rms1, input_token_size, embedding_size, outputScore);
+        attentionPass(layer, rms1, input_token_size, outputScore);
 
         callresidualConnectionsKernel(outputScore, prevOutput, input_token_size, MaxThreadCount);
 
