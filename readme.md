@@ -14,8 +14,8 @@ Inspired by [tiny-vLLM](https://github.com/jmaczan/tiny-vllm) by [jmaczan](https
 | Weight Mapping | ✅ |
 | Token Embedding | ✅ |
 | RMSNorm | ✅ |
+| Grouped Query Attention | ✅ |
 | Rotary Positional Embeddings (RoPE) | 🚧 |
-| Grouped Query Attention | 🚧 |
 | Feed Forward Network | ⏳ |
 | Output Projection | ⏳ |
 | Token Generation | ⏳ |
