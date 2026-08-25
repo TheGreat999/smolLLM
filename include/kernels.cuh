@@ -16,7 +16,7 @@ void callmatMul(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int
 
 void callmatMul_batched(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int k, int n, bool ta, bool tb, int strideA, int strideB, int strideC, int batchCnt);
 
-void callRoPE(__nv_bfloat16* Mat);
+void callRoPEKernel(__nv_bfloat16* mat, int input_token_size, int maxThreadCount, int num_heads, int head_dim);
 
 //WARNING dont let input_token_size be greater than maxThreadCount(1024)
 void callScaling_CasualMasking_SoftMaxKernel(__nv_bfloat16* score, int input_token_size, int maxThreadCount, int sz, float d);

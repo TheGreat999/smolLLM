@@ -15,8 +15,8 @@ Inspired by [tiny-vLLM](https://github.com/jmaczan/tiny-vllm) by [jmaczan](https
 | Token Embedding | ✅ |
 | RMSNorm | ✅ |
 | Grouped Query Attention | ✅ |
-| Rotary Positional Embeddings (RoPE) | 🚧 |
-| Feed Forward Network | ⏳ |
+| Rotary Positional Embeddings (RoPE) | ✅ |
+| Feed Forward Network | 🚧 |
 | Output Projection | ⏳ |
 | Token Generation | ⏳ |
 

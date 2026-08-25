@@ -270,8 +270,8 @@ int attentionPass(int layer, nv_bfloat16* normalizedTokens, int input_token_size
 
     cudaMalloc(&outputScore, input_token_size * EMBEDDING_DIMENSIONS * sizeof(__nv_bfloat16));
 
-    callRoPE(k_proj);
-    callRoPE(q_proj);
+    callRoPEKernel(k_proj, input_token_size, MaxThreadCount, KV_HEADS, KV_DIM);
+    callRoPEKernel(q_proj, input_token_size, MaxThreadCount, Q_HEADS, HEAD_DIM);
 
     int strideA = input_token_size * HEAD_DIM;
     int strideB = 0;

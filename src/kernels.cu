@@ -176,14 +176,79 @@ void callmatMul_batched(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, in
     );
 }
 
-// sceAttentionScoreKernel
+// These cached the values of sin and cos used in RoPE
+float* ropeCosVals = nullptr;
+float* ropeSinVals = nullptr;
+int ropeSeqLen = 0;
+int ropeHeadDim = 0;
+void precomputeRoPEVals(int num_tokens, int head_dim){
+    int sz = num_tokens * (head_dim / 2);
+    float* h_cosVals = new float[sz];
+    float* h_sinVals = new float[sz];
 
-void callScaleAttentionScoreKernel(__nv_bfloat16* attentionScore, float d){
+    for(int token = 0; token < num_tokens; token++){
+        for(int i = 0; i < head_dim / 2; i++){
+            float theta = 1.0f / powf(10000.0f, (2.0f * i) / head_dim);
+            float angle = token * theta;
+            h_cosVals[token * (head_dim / 2) + i] = cosf(angle);
+            h_sinVals[token * (head_dim / 2) + i] = sinf(angle);
+        }
+    }
 
+    if(!ropeCosVals)(&ropeCosVals, sz * sizeof(float));
+    if(!ropeSinVals)(&ropeSinVals, sz * sizeof(float));
+    cudaMemcpy(ropeCosVals, h_cosVals, sz * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(ropeSinVals, h_sinVals, sz * sizeof(float), cudaMemcpyHostToDevice);
+
+    delete[] h_cosVals;
+    delete[] h_sinVals;
+
+    ropeSeqLen = num_tokens;
+    ropeHeadDim = head_dim;
 }
 
-void callRoPE(__nv_bfloat16* mat){
-    return;
+/*
+Rq = qicos(ptheta(i/2)) +- qi+1sin(ptheta(i/2))
+here p = token index
+theta is a arbitrary value(1/10000)
+i is the index of the ith embedding
+This function's formula is stupidly simple just the intuition is quiet hard
+*/
+__global__ void RoPEKernel(__nv_bfloat16* mat, int input_token_size, int proj_dim, int head_dim, float* cosVals, float* sinVals){
+
+    int dim = threadIdx.x;
+
+    if(dim < proj_dim / 2){
+
+        int i = dim % (head_dim / 2);
+
+        int idx1 = blockIdx.x * proj_dim + dim * 2;
+        int idx2 = idx1 + 1;
+
+        float x1 = (float)mat[idx1];
+        float x2 = (float)mat[idx2];
+
+        float c = cosVals[blockIdx.x * (head_dim / 2) + i];
+        float s = sinVals[blockIdx.x * (head_dim / 2) + i];
+
+        mat[idx1] = (__nv_bfloat16)(x1 * c - x2 * s);
+        mat[idx2] = (__nv_bfloat16)(x1 * s + x2 * c);
+    }
+}
+
+void callRoPEKernel(__nv_bfloat16* mat, int input_token_size, int maxThreadCount, int num_heads, int head_dim){
+    int proj_dim = num_heads * head_dim;
+
+    if(proj_dim / 2 > maxThreadCount){
+        std::cerr<<"proj_dim exceed maxThreadCount in RoPE\n";
+        return;
+    }
+
+    // if(ropeCosVals == nullptr || ropeSeqLen != input_token_size || ropeHeadDim != head_dim){
+    // }
+    precomputeRoPEVals(input_token_size, head_dim);
+
+    RoPEKernel<<<input_token_size, maxThreadCount>>>(mat, input_token_size, proj_dim, head_dim, ropeCosVals, ropeSinVals);
 }
 
 
