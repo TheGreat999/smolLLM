@@ -29,8 +29,21 @@ set(CMAKE_CUDA_FLAGS_DEBUG "-G -g -DDEBUG")
 
 find_package(CUDAToolkit REQUIRED)
 
+# ==========================
+# Select build target
+# ==========================
+
+if(BUILD_TARGET STREQUAL "test")
+    set(MAIN_SOURCE src/test.cpp)
+elseif(BUILD_TARGET STREQUAL "main")
+    set(MAIN_SOURCE src/main.cpp)
+else()
+    message(FATAL_ERROR "BUILD_TARGET must be either 'main' or 'test'")
+endif()
+
 add_executable(smolLLM
-    src/main.cpp
+    ${MAIN_SOURCE}
+    src/gpuFunc.cpp
     src/kernels.cu
 )
 

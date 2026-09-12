@@ -112,8 +112,6 @@ void callmatMul(__nv_bfloat16* A, __nv_bfloat16* B, __nv_bfloat16* C, int m, int
     cublasOperation_t TB = tb ? CUBLAS_OP_T : CUBLAS_OP_N;
     float alpha = 1;
     float beta = 0;
-    int strideA, strideB, strideC;
-    int batchCnt;
 
     cublasGemmEx(
         handle, // Pointer to the context same thing as OpenGL context
@@ -195,8 +193,8 @@ void precomputeRoPEVals(int num_tokens, int head_dim){
         }
     }
 
-    if(!ropeCosVals)(&ropeCosVals, sz * sizeof(float));
-    if(!ropeSinVals)(&ropeSinVals, sz * sizeof(float));
+    if(!ropeCosVals)cudaHostAlloc(&ropeCosVals, sz * sizeof(float), cudaHostAllocDefault);
+    if(!ropeSinVals)cudaHostAlloc(&ropeSinVals, sz * sizeof(float), cudaHostAllocDefault);
     cudaMemcpy(ropeCosVals, h_cosVals, sz * sizeof(float), cudaMemcpyHostToDevice);
     cudaMemcpy(ropeSinVals, h_sinVals, sz * sizeof(float), cudaMemcpyHostToDevice);
 
@@ -239,10 +237,10 @@ __global__ void RoPEKernel(__nv_bfloat16* mat, int input_token_size, int proj_di
 void callRoPEKernel(__nv_bfloat16* mat, int input_token_size, int maxThreadCount, int num_heads, int head_dim){
     int proj_dim = num_heads * head_dim;
 
-    if(proj_dim / 2 > maxThreadCount){
-        std::cerr<<"proj_dim exceed maxThreadCount in RoPE\n";
-        return;
-    }
+    // if(proj_dim / 2 > maxThreadCount){
+    //     std::cerr<<"proj_dim exceed maxThreadCount in RoPE\n";
+    //     return;
+    // }
 
     // if(ropeCosVals == nullptr || ropeSeqLen != input_token_size || ropeHeadDim != head_dim){
     // }
