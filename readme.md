@@ -29,7 +29,7 @@ Note: Support for additional models are planned in version 2.0.
 
 ---
 
-## form Support
+## Platform Support
 
 | Platform | Status |
 |----------|:------:|
